@@ -13,9 +13,9 @@
 }:
 
 let
-  version = "0.74.0";
-  srcHash = "sha256-Hr9iXoIXOmALkLo3XxnYQqU1mMy1FIFAx2SbFOdeZgM=";
-  npmDepsHash = "sha256-6Xl4ak80K6v/06hKOFzZckPQrLNcLBxkeYeVWTtU2gI=";
+  version = "0.74.1";
+  srcHash = "sha256-7W9FmLAvBon+wkdTKKCcVD2hgwqCaEBb+dlSK1FxjSw=";
+  npmDepsHash = "sha256-d6CA7wgx2gxMcdw1KQnEjsSMOkLNQcFnswtW+MyH+Ok=";
 
   src = fetchFromGitHub {
     owner = "google-gemini";
