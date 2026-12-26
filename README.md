@@ -246,6 +246,17 @@ The wrapper script sets:
 ## Requirements
 
 - Nix with flakes enabled
+- Linux, or a Mac with Apple silicon
+
+### Intel Macs
+
+Intel Macs are not supported, because Nixpkgs 26.11 removed them. The last version available for them is v0.50.0:
+
+```bash
+nix profile install github:sadjow/gemini-cli-nix?ref=v0.50.0
+```
+
+That version gets no updates or security fixes.
 
 ## License
 
