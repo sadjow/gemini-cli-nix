@@ -14,7 +14,7 @@
       testPackage = final: channel: priority:
         lib.setPrio priority (final.callPackage ./package.nix {
           binName = "gemini-${channel}";
-          testRelease = lib.importJSON (./. + "/${channel}.json");
+          release = lib.importJSON (./. + "/${channel}.json");
         });
       overlay = final: prev: {
         gemini-cli = final.callPackage ./package.nix { };
@@ -56,11 +56,15 @@
           };
         };
 
+        # The test builds are left out, so that a broken one does not fail the check.
+        checks.gemini-cli = pkgs.gemini-cli;
+
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
             nixpkgs-fmt
             nix-prefetch-git
             cachix
+            jq
           ];
         };
       }) // {

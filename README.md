@@ -4,7 +4,7 @@ Nix flake for [Gemini CLI](https://geminicli.com/) - Google's open-source AI age
 
 ## Features
 
-- **Official distribution**: Uses the bundled JS from Google's releases with Node.js 22
+- **Built from source**: Compiles Google's tagged source and runs it with Node.js 22
 - **Always up-to-date**: Hourly automated updates via GitHub Actions
 - **Sandbox-compatible**: No network access during build
 - **Binary caching**: Fast installs via Cachix (optional)
@@ -150,7 +150,7 @@ Or add to your Nix configuration:
 
 ### Auto-update notifications
 
-Gemini CLI may show update notifications even when installed via Nix. To disable:
+The package never updates itself. When Google releases a newer version, Gemini CLI only shows a notice that asks you to update with Nix. To hide the notice:
 
 1. Run `/settings` in Gemini CLI
 2. Navigate to General settings
@@ -233,9 +233,12 @@ nix build
 
 The latest release is looked up through the GitHub API. Without a token, GitHub allows 60 lookups per hour for each IP address; set `GITHUB_TOKEN` to authenticate the lookup.
 
-### Run the script tests
+### Run the tests
 
 ```bash
+# Build the package and check the version it reports
+nix flake check
+
 bash tests/test-update-version.sh
 bash tests/test-update-moving-tags.sh
 ```
@@ -252,6 +255,7 @@ The stable version is checked every hour. The separate **Update Test Builds** wo
 gemini-cli-nix/
 ├── flake.nix          # Nix flake definition
 ├── package.nix        # Package derivation
+├── release.json       # Version and hashes of gemini-cli
 ├── preview.json       # Version and hashes of gemini-cli-preview
 ├── nightly.json       # Version and hashes of gemini-cli-nightly
 ├── scripts/
@@ -277,7 +281,7 @@ This package builds Gemini CLI from the upstream tagged source and npm lockfile 
 
 ### Environment Variables
 
-The wrapper script sets:
+The wrapper sets:
 - `GEMINI_TELEMETRY_ENABLED=false` - Only when `disableTelemetry = true`
 
 ## Requirements
