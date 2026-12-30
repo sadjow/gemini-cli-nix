@@ -1,0 +1,118 @@
+name: Update Test Builds
+
+# Separate from the stable release: updates, version tags, and the binary cache
+# of gemini-cli do not wait for this workflow.
+on:
+  schedule:
+    # Upstream publishes a nightly at about 01:30 UTC and a preview about once a
+    # week. Each channel has its own run, so a broken one does not hold back the other.
+    - cron: '30 3 * * *' # nightly
+    - cron: '30 4 * * *' # preview
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Test channel to update
+        type: choice
+        options: [nightly, preview]
+
+run-name: Update ${{ inputs.channel || (github.event.schedule == '30 4 * * *' && 'preview') || 'nightly' }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-builds
+  cancel-in-progress: false
+
+env:
+  CHANNEL: ${{ inputs.channel || (github.event.schedule == '30 4 * * *' && 'preview') || 'nightly' }}
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+      version: ${{ steps.update.outputs.version }}
+      release: ${{ steps.update.outputs.release }}
+      revision: ${{ steps.update.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@v32.1.1
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+
+      # The script also builds and starts the package on Linux.
+      - name: Update the packaged version
+        id: update
+        run: |
+          ./scripts/update-version.sh --channel "$CHANNEL"
+          if git diff --quiet -- "$CHANNEL.json"; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "version=$(jq -r .version "$CHANNEL.json")"
+            echo "release=$(jq -c . "$CHANNEL.json")"
+            echo "revision=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  test-macos:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+        env:
+          NIX_FIRST_BUILD_UID: 400
+
+      - name: Build and test the package
+        env:
+          RELEASE: ${{ needs.prepare.outputs.release }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          jq . <<< "$RELEASE" > "$CHANNEL.json"
+          nix build ".#gemini-cli-$CHANNEL" --print-build-logs
+          test "$("./result/bin/gemini-$CHANNEL" --version)" = "$VERSION"
+
+  publish:
+    needs: [prepare, test-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The push is rejected if main moved since the tests, so only the tested
+      # combination is published. The next run tries again.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+
+      - name: Publish the tested version
+        env:
+          RELEASE: ${{ needs.prepare.outputs.release }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          jq . <<< "$RELEASE" > "$CHANNEL.json"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore: update gemini-cli-$CHANNEL to version $VERSION" -- "$CHANNEL.json"
+          git push origin HEAD:main

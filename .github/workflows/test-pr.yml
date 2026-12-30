@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'package.nix'
+      - 'preview.json'
+      - 'nightly.json'
       - 'flake.nix'
       - 'flake.lock'
 
@@ -43,3 +45,30 @@ jobs:
 
       - name: Test help output
         run: ./result/bin/gemini --help || true
+
+  test-builds:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        channel: [preview, nightly]
+    runs-on: ${{ matrix.os }}
+    env:
+      CHANNEL: ${{ matrix.channel }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Nix
+        uses: cachix/install-nix-action@v32.1.1
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and test the package
+        run: |
+          nix build ".#gemini-cli-$CHANNEL"
+          test "$("./result/bin/gemini-$CHANNEL" --version)" = "$(jq -r .version "$CHANNEL.json")"

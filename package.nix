@@ -10,12 +10,19 @@
 , bash
 , binName ? "gemini"
 , disableTelemetry ? false
+  # Packages this { version, srcHash, npmDepsHash } instead of the stable release.
+, testRelease ? null
 }:
 
 let
-  version = "0.74.1";
-  srcHash = "sha256-7W9FmLAvBon+wkdTKKCcVD2hgwqCaEBb+dlSK1FxjSw=";
-  npmDepsHash = "sha256-d6CA7wgx2gxMcdw1KQnEjsSMOkLNQcFnswtW+MyH+Ok=";
+  stableRelease = {
+    version = "0.74.1";
+    srcHash = "sha256-7W9FmLAvBon+wkdTKKCcVD2hgwqCaEBb+dlSK1FxjSw=";
+    npmDepsHash = "sha256-d6CA7wgx2gxMcdw1KQnEjsSMOkLNQcFnswtW+MyH+Ok=";
+  };
+
+  release = if testRelease != null then testRelease else stableRelease;
+  inherit (release) version srcHash npmDepsHash;
 
   src = fetchFromGitHub {
     owner = "google-gemini";

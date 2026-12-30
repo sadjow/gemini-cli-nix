@@ -8,8 +8,18 @@
 
   outputs = { self, nixpkgs, flake-utils }:
     let
+      inherit (nixpkgs) lib;
+      # Every package installs the same lib/node_modules paths, so in a shared
+      # profile the stable one takes precedence, then the preview.
+      testPackage = final: channel: priority:
+        lib.setPrio priority (final.callPackage ./package.nix {
+          binName = "gemini-${channel}";
+          testRelease = lib.importJSON (./. + "/${channel}.json");
+        });
       overlay = final: prev: {
         gemini-cli = final.callPackage ./package.nix { };
+        gemini-cli-preview = testPackage final "preview" 10;
+        gemini-cli-nightly = testPackage final "nightly" 11;
       };
     in
     flake-utils.lib.eachDefaultSystem (system:
@@ -23,6 +33,8 @@
         packages = {
           default = pkgs.gemini-cli;
           gemini-cli = pkgs.gemini-cli;
+          gemini-cli-preview = pkgs.gemini-cli-preview;
+          gemini-cli-nightly = pkgs.gemini-cli-nightly;
         };
 
         apps = {
@@ -33,6 +45,14 @@
           gemini-cli = {
             type = "app";
             program = "${pkgs.gemini-cli}/bin/gemini";
+          };
+          gemini-cli-preview = {
+            type = "app";
+            program = "${pkgs.gemini-cli-preview}/bin/gemini-preview";
+          };
+          gemini-cli-nightly = {
+            type = "app";
+            program = "${pkgs.gemini-cli-nightly}/bin/gemini-nightly";
           };
         };
 

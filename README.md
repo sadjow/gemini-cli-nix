@@ -9,6 +9,7 @@ Nix flake for [Gemini CLI](https://geminicli.com/) - Google's open-source AI age
 - **Sandbox-compatible**: No network access during build
 - **Binary caching**: Fast installs via Cachix (optional)
 - **Version pinning**: Pin to specific versions, major versions, or latest
+- **Test builds**: Optional packages for Google's [preview and nightly versions](#preview-and-nightly-builds)
 
 ## Quick Start
 
@@ -82,6 +83,30 @@ nix run github:sadjow/gemini-cli-nix?ref=v0
   };
 }
 ```
+
+## Preview and Nightly Builds
+
+Two optional packages follow Google's test builds:
+
+| Package | Command | Follows |
+|---------|---------|---------|
+| `gemini-cli-preview` | `gemini-preview` | The candidate for the next release, about once a week |
+| `gemini-cli-nightly` | `gemini-nightly` | The newest nightly build, the least tested one |
+
+```bash
+# Try one without installing
+nix run github:sadjow/gemini-cli-nix#gemini-cli-nightly
+
+# Install one beside the stable version
+nix profile install github:sadjow/gemini-cli-nix#gemini-cli-preview
+```
+
+- The stable `gemini` command stays on the stable version.
+- All of them use the same settings in `~/.gemini`. To keep a test build apart, set `GEMINI_CLI_HOME` to another directory for it.
+- They are updated once a day, after the new version starts on Linux and macOS.
+- They are not in the binary cache, so Nix builds them on your machine, which takes a few minutes.
+- They have no version tags. To stay on one version, pin a commit of this repository.
+- Right after a stable release, a test build can be older than `gemini` until Google publishes the next one.
 
 ## Custom Binary Name
 
@@ -197,7 +222,14 @@ nix build
 ./scripts/update-version.sh --check
 ```
 
-The check exits with `0` when the packaged version is the latest release, with `2` when a newer release is available, and with `1` when the check fails.
+### Update a test build
+
+```bash
+./scripts/update-version.sh --channel preview
+./scripts/update-version.sh --channel nightly
+```
+
+`--check` works with `--channel` too. The check exits with `0` when the packaged version is the latest release, with `2` when a newer release is available, and with `1` when the check fails.
 
 The latest release is looked up through the GitHub API. Without a token, GitHub allows 60 lookups per hour for each IP address; set `GITHUB_TOKEN` to authenticate the lookup.
 
@@ -210,7 +242,9 @@ bash tests/test-update-moving-tags.sh
 
 ### Set up automated updates
 
-The hourly update workflow needs repository settings and a repository secret. [.github/REPOSITORY_SETTINGS.md](.github/REPOSITORY_SETTINGS.md) lists them.
+The update workflows need repository settings and a repository secret. [.github/REPOSITORY_SETTINGS.md](.github/REPOSITORY_SETTINGS.md) lists them.
+
+The stable version is checked every hour. The separate **Update Test Builds** workflow checks each test channel once a day and commits `preview.json` or `nightly.json` directly to `main`. A broken test build never holds back a stable release.
 
 ## Project Structure
 
@@ -218,6 +252,8 @@ The hourly update workflow needs repository settings and a repository secret. [.
 gemini-cli-nix/
 ├── flake.nix          # Nix flake definition
 ├── package.nix        # Package derivation
+├── preview.json       # Version and hashes of gemini-cli-preview
+├── nightly.json       # Version and hashes of gemini-cli-nightly
 ├── scripts/
 │   ├── update-version.sh       # Version updater
 │   ├── update-moving-tags.sh   # Moves latest and vMAJOR in one atomic push
@@ -227,6 +263,7 @@ gemini-cli-nix/
 │   └── test-update-moving-tags.sh
 └── .github/workflows/
     ├── update-gemini-cli.yml   # Hourly updates
+    ├── update-test-builds.yml  # Daily preview and nightly updates
     ├── build.yml               # CI builds
     ├── test-pr.yml             # PR validation
     ├── test-tagging.yml        # Tag update tests

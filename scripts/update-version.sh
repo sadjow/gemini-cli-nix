@@ -9,6 +9,10 @@ readonly NC='\033[0m'
 readonly GITHUB_API_URL="https://api.github.com/repos/google-gemini/gemini-cli/releases/latest"
 readonly GITHUB_SOURCE_URL="https://codeload.github.com/google-gemini/gemini-cli/tar.gz/refs/tags"
 
+# The versions that `npm install @google/gemini-cli@CHANNEL` would install.
+readonly NPM_DIST_TAGS_URL="https://registry.npmjs.org/-/package/@google/gemini-cli/dist-tags"
+readonly TEST_CHANNELS=(preview nightly)
+
 readonly MAX_RETRIES=3
 readonly RETRY_BASE_DELAY=2
 readonly NPM_DEPS_FETCHER_VERSION=2
@@ -61,6 +65,31 @@ fetch_latest_version() {
 
 get_latest_version_from_github() {
     retry "$MAX_RETRIES" "$RETRY_BASE_DELAY" fetch_latest_version
+}
+
+is_test_channel() {
+    local channel
+    for channel in "${TEST_CHANNELS[@]}"; do
+        [ "$channel" = "$1" ] && return 0
+    done
+    return 1
+}
+
+get_current_test_version() {
+    jq -r .version "$1.json"
+}
+
+fetch_latest_test_version() {
+    local channel="$1"
+    local version
+    version=$(curl --fail --silent --show-error --max-time 10 "$NPM_DIST_TAGS_URL" \
+        | jq -r --arg channel "$channel" '.[$channel] // empty') || return 1
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-"$channel"\.[0-9a-z.]+$ ]] || return 1
+    echo "$version"
+}
+
+get_latest_test_version_from_npm() {
+    retry "$MAX_RETRIES" "$RETRY_BASE_DELAY" fetch_latest_test_version "$1"
 }
 
 prefetch_unpacked_url() {
@@ -136,10 +165,13 @@ cleanup_backup_files() {
 }
 
 verify_package() {
+    local package="$1"
+    local bin_name="$2"
+
     log_info "Verifying build..."
     local build_log
     build_log=$(mktemp)
-    if ! nix build .#gemini-cli --print-build-logs > "$build_log" 2>&1; then
+    if ! nix build ".#$package" --print-build-logs > "$build_log" 2>&1; then
         log_error "nix build failed, last 40 lines:"
         tail -n 40 "$build_log" >&2
         rm -f "$build_log"
@@ -149,15 +181,35 @@ verify_package() {
 
     log_info "Verifying runtime..."
     local reported_version
-    reported_version=$(./result/bin/gemini --version 2>&1 | tail -n 1)
+    reported_version=$("./result/bin/$bin_name" --version 2>&1 | tail -n 1)
     if ! echo "$reported_version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-        log_error "Runtime check failed, gemini --version reported: $reported_version"
+        log_error "Runtime check failed, $bin_name --version reported: $reported_version"
         return 1
     fi
 }
 
+update_test_release() {
+    local channel="$1"
+    local version="$2"
+    local source_hash="$3"
+    local npm_deps_hash="$4"
+
+    local previous_release
+    previous_release=$(cat "$channel.json")
+    jq -n --arg version "$version" --arg srcHash "$source_hash" --arg npmDepsHash "$npm_deps_hash" \
+        '{version: $version, srcHash: $srcHash, npmDepsHash: $npmDepsHash}' > "$channel.json"
+
+    if ! verify_package "gemini-cli-$channel" "gemini-$channel"; then
+        log_error "Build or runtime verification failed"
+        printf '%s\n' "$previous_release" > "$channel.json"
+        return 1
+    fi
+    log_info "Build and runtime verification successful!"
+}
+
 update_to_version() {
     local new_version="$1"
+    local channel="$2"
 
     log_info "Updating to version $new_version..."
 
@@ -178,9 +230,14 @@ update_to_version() {
     log_info "Source hash: $source_hash"
     log_info "npmDepsHash: $npm_deps_hash"
 
+    if [ -n "$channel" ]; then
+        update_test_release "$channel" "$new_version" "$source_hash" "$npm_deps_hash"
+        return
+    fi
+
     update_package_metadata "$new_version" "$source_hash" "$npm_deps_hash"
 
-    if verify_package; then
+    if verify_package gemini-cli gemini; then
         cleanup_backup_files
         log_info "Build and runtime verification successful!"
         return 0
@@ -209,6 +266,7 @@ print_usage() {
     echo ""
     echo "Options:"
     echo "  --version VERSION  Update to specific version"
+    echo "  --channel CHANNEL  Update the gemini-cli-CHANNEL package (${TEST_CHANNELS[*]}) instead of the stable one"
     echo "  --check           Only check for updates, don't apply"
     echo "  --help            Show this help message"
     echo ""
@@ -224,9 +282,10 @@ print_usage() {
     echo "  $0                    # Update to latest version"
     echo "  $0 --check            # Check if update is available"
     echo "  $0 --version 0.26.0   # Update to specific version"
+    echo "  $0 --channel nightly  # Update gemini-cli-nightly to the latest nightly"
 }
 
-# Sets the caller's target_version and check_only. It must run in the caller's
+# Sets the caller's target_version, check_only and channel. It must run in the caller's
 # shell, because inside a command substitution --help would end only the subshell.
 parse_arguments() {
     while [[ $# -gt 0 ]]; do
@@ -238,6 +297,14 @@ parse_arguments() {
             --check)
                 check_only=true
                 shift
+                ;;
+            --channel)
+                channel="${2:-}"
+                if ! is_test_channel "$channel"; then
+                    log_error "Unknown channel: '$channel' (expected one of: ${TEST_CHANNELS[*]})"
+                    exit 1
+                fi
+                shift 2
                 ;;
             --help)
                 print_usage
@@ -262,23 +329,35 @@ update_flake_lock() {
 show_changes() {
     echo ""
     log_info "Changes made:"
-    git diff --stat package.nix flake.lock 2>/dev/null || true
+    git diff --stat package.nix preview.json nightly.json flake.lock 2>/dev/null || true
 }
 
 main() {
     local target_version=""
     local check_only=false
+    local channel=""
     parse_arguments "$@"
 
     ensure_in_repository_root
     ensure_required_tools_installed
 
     local current_version
-    current_version=$(get_current_version)
+    if [ -n "$channel" ]; then
+        command -v jq >/dev/null 2>&1 || { log_error "jq is required but not installed."; exit 1; }
+        current_version=$(get_current_test_version "$channel")
+    else
+        current_version=$(get_current_version)
+    fi
 
     local latest_version
     if [ -n "$target_version" ]; then
         latest_version="$target_version"
+    elif [ -n "$channel" ]; then
+        latest_version=$(get_latest_test_version_from_npm "$channel") || true
+        if [ -z "$latest_version" ]; then
+            log_error "Failed to fetch latest $channel version from npm after $MAX_RETRIES attempts"
+            exit 1
+        fi
     else
         latest_version=$(get_latest_version_from_github) || true
         if [ -z "$latest_version" ]; then
@@ -300,11 +379,13 @@ main() {
         exit "$EXIT_UPDATE_AVAILABLE"
     fi
 
-    update_to_version "$latest_version"
+    update_to_version "$latest_version" "$channel"
 
-    log_info "Successfully updated gemini-cli from $current_version to $latest_version"
+    log_info "Successfully updated gemini-cli${channel:+-$channel} from $current_version to $latest_version"
 
-    update_flake_lock
+    # The test packages share flake.lock with the stable one, so updating one of
+    # them must not refresh it.
+    [ -n "$channel" ] || update_flake_lock
     show_changes
 }
 

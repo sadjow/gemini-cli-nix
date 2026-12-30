@@ -2,6 +2,8 @@
 
 The "Update Gemini CLI Version" workflow opens a pull request for each new Gemini CLI release and squash-merges it right away with the workflow token (`GITHUB_TOKEN`). The "Build and Cache" workflow then builds the merged commit on Linux and macOS. The "Create Version Tag" workflow creates and moves the version tags only after that build succeeds. This flow needs the settings and the repository secret described below.
 
+The "Update Test Builds" workflow commits new preview and nightly versions directly to `main` after testing them. It uses the same token and needs no other secret.
+
 ## Workflow Permissions
 
 1. Go to **Settings** > **Actions** > **General**
@@ -15,7 +17,7 @@ Go to **Settings** > **General** > **Pull Requests** and select **Allow squash m
 
 ## Branch Protection
 
-Leave `main` without required status checks and without required reviews.
+Leave `main` without required status checks and without required reviews, and let GitHub Actions push to it.
 
 The workflow must merge the update pull request before its run ends, because the build of `main` starts when that run completes. GitHub holds the checks of a pull request that the workflow token created until a maintainer approves them, so a required status check would block every update.
 
