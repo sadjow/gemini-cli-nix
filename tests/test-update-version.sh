@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run with: bash tests/test-update-version.sh [path/to/update-version.sh]
-# The release lookup is answered by a stand-in curl; no network or Nix is used.
+# Every network and Nix command is replaced by a local stand-in; no network is used.
 set -euo pipefail
 
 ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -39,12 +39,15 @@ make_fixture() {
     RUN_LOG="$FIXTURE/script.log"
     CURL_ARGUMENTS_LOG="$FIXTURE/curl-arguments.log"
     : > "$CURL_ARGUMENTS_LOG"
+    NIX_CALLS="$FIXTURE/nix-calls.log"
+    : > "$NIX_CALLS"
 
     mkdir "$FIXTURE/repository" "$FIXTURE/bin"
     : > "$FIXTURE/repository/flake.nix"
     : > "$FIXTURE/repository/package.nix"
     printf '{"version": "%s"}\n' "$PACKAGED_VERSION" > "$FIXTURE/repository/release.json"
     printf '{"version": "%s"}\n' "$PACKAGED_NIGHTLY" > "$FIXTURE/repository/nightly.json"
+    printf 'packaged lock\n' > "$FIXTURE/repository/flake.lock"
 
     cat > "$FIXTURE/bin/curl" <<'STAND_IN'
 #!/usr/bin/env bash
@@ -57,6 +60,13 @@ if [[ -n "${REJECTED_WITH_HTTP_STATUS:-}" ]]; then
     fi
     exit 22
 fi
+if [[ " $* " == *codeload* ]]; then
+    source_dir=$(mktemp -d "$(dirname -- "$CURL_ARGUMENTS_LOG")/source.XXXXXX")
+    mkdir "$source_dir/gemini-cli"
+    printf '{}\n' > "$source_dir/gemini-cli/package-lock.json"
+    tar -czf - -C "$source_dir" gemini-cli
+    exit 0
+fi
 if [[ " $* " == *dist-tags* ]]; then
     printf '{"latest":"%s","nightly":"%s"}\n' "$RELEASED_VERSION" "$RELEASED_NIGHTLY"
     exit 0
@@ -64,12 +74,29 @@ fi
 printf '{\n  "tag_name": "v%s",\n  "name": "Release v%s"\n}\n' "$RELEASED_VERSION" "$RELEASED_VERSION"
 STAND_IN
 
-    # The check only requires these tools to exist, and the retry delays add
-    # nothing to what is asserted here.
-    local tool
-    for tool in nix nix-prefetch-url sleep; do
-        printf '#!/usr/bin/env bash\n' > "$FIXTURE/bin/$tool"
-    done
+    cat > "$FIXTURE/bin/nix" <<'STAND_IN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$NIX_CALLS"
+case "$1 $2" in
+    'hash to-sri') echo sha256-source ;;
+    'flake update') printf 'updated lock\n' > flake.lock ;;
+    'build '*)
+        if [[ -n "${BUILD_ERROR:-}" ]]; then
+            printf '%s\n' "$BUILD_ERROR" >&2
+            exit 1
+        fi
+        mkdir -p result/bin
+        for command in gemini gemini-nightly; do
+            printf '#!/usr/bin/env bash\necho 1.1.0\n' > "result/bin/$command"
+            chmod +x "result/bin/$command"
+        done
+        ;;
+esac
+STAND_IN
+    printf '#!/usr/bin/env bash\necho source-hash\n' > "$FIXTURE/bin/nix-prefetch-url"
+    printf '#!/usr/bin/env bash\necho sha256-npm-deps\n' > "$FIXTURE/bin/prefetch-npm-deps"
+    # The retry delays add nothing to what is asserted here.
+    printf '#!/usr/bin/env bash\n' > "$FIXTURE/bin/sleep"
     chmod +x "$FIXTURE/bin/"*
 }
 
@@ -77,7 +104,8 @@ exit_status_of_script() {
     local status=0
     (
         cd -- "$FIXTURE/repository"
-        PATH="$FIXTURE/bin:$PATH" CURL_ARGUMENTS_LOG="$CURL_ARGUMENTS_LOG" bash "$SCRIPT" "$@"
+        PATH="$FIXTURE/bin:$PATH" CURL_ARGUMENTS_LOG="$CURL_ARGUMENTS_LOG" NIX_CALLS="$NIX_CALLS" \
+            bash "$SCRIPT" "$@"
     ) > "$RUN_LOG" 2>&1 || status=$?
     printf '%s' "$status"
 }
@@ -167,6 +195,40 @@ test_unknown_channel_is_an_error() {
     grep -q 'preview nightly' "$RUN_LOG" || fail 'the known channels are missing from the output'
 }
 
+packaged_version() {
+    jq -r .version "$FIXTURE/repository/$1.json"
+}
+
+lock_updates_and_builds() {
+    grep -E '^(flake update|build)' "$NIX_CALLS" | cut -d' ' -f1-2
+}
+
+# A lock updated after the build would reach main without any build.
+test_builds_with_the_lock_that_is_published() {
+    make_fixture
+    assert_equal 0 "$(exit_status_of_script --version "$NEWER_VERSION")" 'the release was not packaged'
+    assert_equal "$NEWER_VERSION" "$(packaged_version release)" 'the wrong version is packaged'
+    assert_equal $'flake update\nbuild .#gemini-cli' "$(lock_updates_and_builds)" 'the wrong Nix commands ran'
+}
+
+# The test packages share flake.lock with the stable one.
+test_channel_update_keeps_the_lock() {
+    make_fixture
+    assert_equal 0 "$(exit_status_of_script --channel nightly --version "$NEWER_NIGHTLY")" 'the nightly was not packaged'
+    assert_equal "$NEWER_NIGHTLY" "$(packaged_version nightly)" 'the wrong nightly is packaged'
+    assert_equal 'build .#gemini-cli-nightly' "$(lock_updates_and_builds)" 'the wrong Nix commands ran'
+    assert_equal 'packaged lock' "$(cat "$FIXTURE/repository/flake.lock")" 'updating a nightly changed the lock'
+}
+
+test_failed_build_changes_nothing() {
+    make_fixture
+    assert_equal "$ERROR_STATUS" "$(BUILD_ERROR="error: attribute 'libz' missing" exit_status_of_script --version "$NEWER_VERSION")" \
+        'a release that does not build was packaged'
+    grep -q "error: attribute 'libz' missing" "$RUN_LOG" || fail 'the reason the build failed is missing from the output'
+    assert_equal "$PACKAGED_VERSION" "$(packaged_version release)" 'a failed update changed release.json'
+    assert_equal 'packaged lock' "$(cat "$FIXTURE/repository/flake.lock")" 'a failed update changed flake.lock'
+}
+
 run_test() {
     local label=$1
     shift
@@ -183,5 +245,8 @@ run_test 'sends no Authorization header without GITHUB_TOKEN' test_lookup_withou
 run_test 'compares a test channel with its own packaged version' test_channel_check_follows_its_own_version
 run_test 'reports a missing or malformed channel version as an error' test_unusable_channel_version_is_an_error
 run_test 'reports an unknown channel as an error' test_unknown_channel_is_an_error
+run_test 'builds with the lock that is published' test_builds_with_the_lock_that_is_published
+run_test 'keeps the lock when it updates a test channel' test_channel_update_keeps_the_lock
+run_test 'changes nothing when the build fails' test_failed_build_changes_nothing
 run_test 'prints the usage for --help and does nothing else' test_help_only_prints_usage
 printf '\nAll update-version regression tests passed.\n'
