@@ -186,15 +186,23 @@ update_to_version() {
     log_info "Source hash: $source_hash"
     log_info "npmDepsHash: $npm_deps_hash"
 
-    local file previous_release
+    local file previous_release previous_lock
     file=$(release_file "$channel")
     previous_release=$(cat "$file")
+    previous_lock=$(cat flake.lock)
+
+    # The lock is published with the version bump, so the build must use it. The
+    # test packages share it with the stable one, so updating one of them must
+    # not refresh it.
+    [ -n "$channel" ] || update_flake_lock
+
     jq -n --arg version "$new_version" --arg srcHash "$source_hash" --arg npmDepsHash "$npm_deps_hash" \
         '{version: $version, srcHash: $srcHash, npmDepsHash: $npmDepsHash}' > "$file"
 
     if ! verify_package "gemini-cli${channel:+-$channel}" "gemini${channel:+-$channel}"; then
         log_error "Build or runtime verification failed"
         printf '%s\n' "$previous_release" > "$file"
+        printf '%s\n' "$previous_lock" > flake.lock
         return 1
     fi
     log_info "Build and runtime verification successful!"
@@ -331,9 +339,6 @@ main() {
 
     log_info "Successfully updated gemini-cli${channel:+-$channel} from $current_version to $latest_version"
 
-    # The test packages share flake.lock with the stable one, so updating one of
-    # them must not refresh it.
-    [ -n "$channel" ] || update_flake_lock
     show_changes
 }
 
