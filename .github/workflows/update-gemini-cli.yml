@@ -31,7 +31,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "current=$(sed -n 's/.*version = "\([^"]*\)".*/\1/p' package.nix | head -1)" >> "$GITHUB_OUTPUT"
+          echo "current=$(jq -r .version release.json)" >> "$GITHUB_OUTPUT"
 
           status=0
           ./scripts/update-version.sh --check || status=$?
@@ -50,7 +50,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./scripts/update-version.sh
-          echo "version=$(sed -n 's/.*version = "\([^"]*\)".*/\1/p' package.nix | head -1)" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version release.json)" >> "$GITHUB_OUTPUT"
 
       - name: Create Pull Request
         if: steps.check.outputs.update_needed == 'true'
@@ -66,13 +66,13 @@ jobs:
             This PR updates Gemini CLI from version `${{ steps.check.outputs.current }}` to `${{ steps.update.outputs.version }}`.
 
             ### Changes
-            - Updated `version` in `package.nix`
-            - Updated the upstream source hash in `package.nix`
+            - Updated `version` in `release.json`
+            - Updated the upstream source hash in `release.json`
             - Updated `npmDepsHash` from the upstream lockfile
             - Updated `flake.lock`
 
             ### Verification
-            - Version number updated in `package.nix`
+            - Version number updated in `release.json`
             - Source and dependency hashes automatically calculated from the upstream source tarball and npm lockfile
             - Build and runtime verified before PR creation
             - Build verified during CI

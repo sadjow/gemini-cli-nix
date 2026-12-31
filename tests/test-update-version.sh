@@ -42,7 +42,8 @@ make_fixture() {
 
     mkdir "$FIXTURE/repository" "$FIXTURE/bin"
     : > "$FIXTURE/repository/flake.nix"
-    printf '{\n  version = "%s";\n}\n' "$PACKAGED_VERSION" > "$FIXTURE/repository/package.nix"
+    : > "$FIXTURE/repository/package.nix"
+    printf '{"version": "%s"}\n' "$PACKAGED_VERSION" > "$FIXTURE/repository/release.json"
     printf '{"version": "%s"}\n' "$PACKAGED_NIGHTLY" > "$FIXTURE/repository/nightly.json"
 
     cat > "$FIXTURE/bin/curl" <<'STAND_IN'

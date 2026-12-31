@@ -25,10 +25,6 @@ log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
-escape_sed_replacement() {
-    printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'
-}
-
 retry() {
     local max_attempts="$1"
     local base_delay="$2"
@@ -48,8 +44,14 @@ retry() {
     return 1
 }
 
+# Prints the file with the version and hashes of a test channel, or of the stable
+# release when no channel is named.
+release_file() {
+    echo "${1:-release}.json"
+}
+
 get_current_version() {
-    sed -n 's/.*version = "\([^"]*\)".*/\1/p' package.nix | head -1 || echo "unknown"
+    jq -r .version "$1"
 }
 
 fetch_latest_version() {
@@ -73,10 +75,6 @@ is_test_channel() {
         [ "$channel" = "$1" ] && return 0
     done
     return 1
-}
-
-get_current_test_version() {
-    jq -r .version "$1.json"
 }
 
 fetch_latest_test_version() {
@@ -141,29 +139,6 @@ fetch_npm_deps_hash() {
     retry "$MAX_RETRIES" "$RETRY_BASE_DELAY" prefetch_npm_deps_for_version "$version" | tr -d '\n'
 }
 
-update_package_metadata() {
-    local version="$1"
-    local source_hash="$2"
-    local npm_deps_hash="$3"
-    local escaped_version
-    local escaped_source_hash
-    local escaped_npm_deps_hash
-
-    escaped_version=$(escape_sed_replacement "$version")
-    escaped_source_hash=$(escape_sed_replacement "$source_hash")
-    escaped_npm_deps_hash=$(escape_sed_replacement "$npm_deps_hash")
-
-    sed -i.bak \
-        -e "s|version = \"[^\"]*\"|version = \"$escaped_version\"|" \
-        -e "s|srcHash = \"sha256-[^\"]*\"|srcHash = \"$escaped_source_hash\"|" \
-        -e "s|npmDepsHash = \"sha256-[^\"]*\"|npmDepsHash = \"$escaped_npm_deps_hash\"|" \
-        package.nix
-}
-
-cleanup_backup_files() {
-    rm -f package.nix.bak
-}
-
 verify_package() {
     local package="$1"
     local bin_name="$2"
@@ -186,25 +161,6 @@ verify_package() {
         log_error "Runtime check failed, $bin_name --version reported: $reported_version"
         return 1
     fi
-}
-
-update_test_release() {
-    local channel="$1"
-    local version="$2"
-    local source_hash="$3"
-    local npm_deps_hash="$4"
-
-    local previous_release
-    previous_release=$(cat "$channel.json")
-    jq -n --arg version "$version" --arg srcHash "$source_hash" --arg npmDepsHash "$npm_deps_hash" \
-        '{version: $version, srcHash: $srcHash, npmDepsHash: $npmDepsHash}' > "$channel.json"
-
-    if ! verify_package "gemini-cli-$channel" "gemini-$channel"; then
-        log_error "Build or runtime verification failed"
-        printf '%s\n' "$previous_release" > "$channel.json"
-        return 1
-    fi
-    log_info "Build and runtime verification successful!"
 }
 
 update_to_version() {
@@ -230,22 +186,18 @@ update_to_version() {
     log_info "Source hash: $source_hash"
     log_info "npmDepsHash: $npm_deps_hash"
 
-    if [ -n "$channel" ]; then
-        update_test_release "$channel" "$new_version" "$source_hash" "$npm_deps_hash"
-        return
-    fi
+    local file previous_release
+    file=$(release_file "$channel")
+    previous_release=$(cat "$file")
+    jq -n --arg version "$new_version" --arg srcHash "$source_hash" --arg npmDepsHash "$npm_deps_hash" \
+        '{version: $version, srcHash: $srcHash, npmDepsHash: $npmDepsHash}' > "$file"
 
-    update_package_metadata "$new_version" "$source_hash" "$npm_deps_hash"
-
-    if verify_package gemini-cli gemini; then
-        cleanup_backup_files
-        log_info "Build and runtime verification successful!"
-        return 0
-    else
+    if ! verify_package "gemini-cli${channel:+-$channel}" "gemini${channel:+-$channel}"; then
         log_error "Build or runtime verification failed"
-        mv package.nix.bak package.nix
+        printf '%s\n' "$previous_release" > "$file"
         return 1
     fi
+    log_info "Build and runtime verification successful!"
 }
 
 ensure_in_repository_root() {
@@ -259,6 +211,7 @@ ensure_required_tools_installed() {
     command -v nix >/dev/null 2>&1 || { log_error "nix is required but not installed."; exit 1; }
     command -v nix-prefetch-url >/dev/null 2>&1 || { log_error "nix-prefetch-url is required but not installed."; exit 1; }
     command -v curl >/dev/null 2>&1 || { log_error "curl is required but not installed."; exit 1; }
+    command -v jq >/dev/null 2>&1 || { log_error "jq is required but not installed."; exit 1; }
 }
 
 print_usage() {
@@ -329,7 +282,7 @@ update_flake_lock() {
 show_changes() {
     echo ""
     log_info "Changes made:"
-    git diff --stat package.nix preview.json nightly.json flake.lock 2>/dev/null || true
+    git diff --stat release.json preview.json nightly.json flake.lock 2>/dev/null || true
 }
 
 main() {
@@ -342,12 +295,7 @@ main() {
     ensure_required_tools_installed
 
     local current_version
-    if [ -n "$channel" ]; then
-        command -v jq >/dev/null 2>&1 || { log_error "jq is required but not installed."; exit 1; }
-        current_version=$(get_current_test_version "$channel")
-    else
-        current_version=$(get_current_version)
-    fi
+    current_version=$(get_current_version "$(release_file "$channel")")
 
     local latest_version
     if [ -n "$target_version" ]; then

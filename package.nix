@@ -7,21 +7,14 @@
 , buildNpmPackage
 , fetchFromGitHub
 , nodejs_22
-, bash
+, makeBinaryWrapper
+, versionCheckHook
 , binName ? "gemini"
 , disableTelemetry ? false
-  # Packages this { version, srcHash, npmDepsHash } instead of the stable release.
-, testRelease ? null
+, release ? lib.importJSON ./release.json
 }:
 
 let
-  stableRelease = {
-    version = "0.74.1";
-    srcHash = "sha256-7W9FmLAvBon+wkdTKKCcVD2hgwqCaEBb+dlSK1FxjSw=";
-    npmDepsHash = "sha256-d6CA7wgx2gxMcdw1KQnEjsSMOkLNQcFnswtW+MyH+Ok=";
-  };
-
-  release = if testRelease != null then testRelease else stableRelease;
   inherit (release) version srcHash npmDepsHash;
 
   src = fetchFromGitHub {
@@ -40,9 +33,25 @@ buildNpmPackage {
   npmWorkspace = "packages/cli";
   npmInstallFlags = [ "--omit=optional" "--ignore-scripts" ];
 
-  # Guarded so it stays a no-op inside fetchNpmDeps, which lacks node and only
-  # reads the unmodified lockfile (keeping npmDepsHash stable).
+  nativeBuildInputs = [ makeBinaryWrapper ];
+
+  # Upstream takes an installation it does not recognize for a global npm one and
+  # updates it with `npm install --global`, which would add a copy outside Nix.
+  #
+  # The manifest sync is guarded so it stays a no-op inside fetchNpmDeps, which
+  # lacks node and only reads the unmodified lockfile (keeping npmDepsHash stable).
   postPatch = ''
+    substituteInPlace packages/cli/src/utils/installationInfo.ts \
+      --replace-fail "    // Check for npx/pnpx" "    if (realPath.startsWith('${builtins.storeDir}/')) {
+          return {
+            packageManager: PackageManager.UNKNOWN,
+            isGlobal: true,
+            updateMessage: 'Installed with Nix. Please update it with Nix.',
+          };
+        }
+
+        // Check for npx/pnpx"
+
     if command -v node >/dev/null 2>&1; then
       node ${./scripts/sync-manifest-pins.cjs}
     fi
@@ -57,6 +66,14 @@ buildNpmPackage {
   postInstall = ''
     local pkgRoot="$out/lib/node_modules/@google/gemini-cli"
     local nm="$pkgRoot/node_modules"
+
+    # Without the other workspaces, npm also removes what only they depend on.
+    node -e '
+      const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+      manifest.workspaces = ["packages/cli", "packages/core", "packages/devtools"];
+      fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2));
+    '
+    npm prune --omit=dev --omit=optional --ignore-scripts --offline --no-audit --no-fund
 
     rm -rf "$nm"
     mkdir -p "$nm"
@@ -78,31 +95,13 @@ buildNpmPackage {
     fi
 
     rm -f $out/bin/gemini
-    cat > $out/bin/${binName} << 'WRAPPER_EOF'
-#!${bash}/bin/bash
-export GEMINI_EXECUTABLE_PATH="$HOME/.local/bin/${binName}"
-${lib.optionalString disableTelemetry "export GEMINI_TELEMETRY_ENABLED=false"}
-
-export _GEMINI_NPM_WRAPPER="$(mktemp -d)/npm"
-cat > "$_GEMINI_NPM_WRAPPER" << 'NPM_EOF'
-#!${bash}/bin/bash
-if [[ "$1" = "update" ]] || [[ "$1" = "outdated" ]] || [[ "$1" =~ ^view ]] && [[ "$2" =~ @google/gemini-cli ]]; then
-    echo "Updates are managed through Nix. Current version: ${version}"
-    echo "To update: nix profile upgrade '.*gemini-cli.*'"
-    exit 0
-fi
-exec ${nodejs_22}/bin/npm "$@"
-NPM_EOF
-chmod +x "$_GEMINI_NPM_WRAPPER"
-
-export PATH="$(dirname "$_GEMINI_NPM_WRAPPER"):$out/lib/node_modules/@google/gemini-cli/node_modules/.bin:$PATH"
-exec ${nodejs_22}/bin/node --no-warnings --enable-source-maps "$out/lib/node_modules/@google/gemini-cli/dist/index.js" "$@"
-WRAPPER_EOF
-    chmod +x $out/bin/${binName}
-
-    substituteInPlace $out/bin/${binName} \
-      --replace-fail '$out' "$out"
+    makeWrapper ${lib.getExe nodejs_22} $out/bin/${binName} \
+      ${lib.optionalString disableTelemetry "--set GEMINI_TELEMETRY_ENABLED false"} \
+      --add-flags "--no-warnings --enable-source-maps $pkgRoot/dist/index.js"
   '';
+
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ versionCheckHook ];
 
   meta = with lib; {
     description = "Gemini CLI - Google AI agent in your terminal";

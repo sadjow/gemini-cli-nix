@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'package.nix'
+      - 'release.json'
       - 'preview.json'
       - 'nightly.json'
       - 'flake.nix'
@@ -33,6 +34,9 @@ jobs:
             experimental-features = nix-command flakes
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check the flake
+        run: nix flake check --print-build-logs
+
       - name: Build gemini-cli
         run: nix build .#gemini-cli
 
@@ -45,6 +49,9 @@ jobs:
 
       - name: Test help output
         run: ./result/bin/gemini --help || true
+
+      - name: Test that the CLI does not update itself
+        run: node tests/test-self-update.mjs ./result
 
   test-builds:
     strategy:
